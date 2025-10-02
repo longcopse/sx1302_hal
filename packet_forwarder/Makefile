@@ -1,64 +1,77 @@
 ### get external defined data
-
 include ../target.cfg
 
-### Application-specific constants
-
+### App
 APP_NAME := lora_pkt_fwd
 
-### Environment constants
-
+### Paths / toolchain
 LGW_PATH ?= ../libloragw
 LIB_PATH ?= ../libtools
-ARCH ?=
 CROSS_COMPILE ?=
-
-OBJDIR = obj
-INCLUDES = $(wildcard inc/*.h)
-
-### External constant definitions
-# must get library build option to know if mpsse must be linked or not
-
-include $(LGW_PATH)/library.cfg
-RELEASE_VERSION := `cat ../VERSION`
-
-### Constant symbols
-
 CC := $(CROSS_COMPILE)gcc
 AR := $(CROSS_COMPILE)ar
 
-CFLAGS := -O2 -Wall -Wextra -std=c99 -Iinc -I. -I../libtools/inc
-VFLAG := -D VERSION_STRING="\"$(RELEASE_VERSION)\""
+OBJDIR   := obj
+INCLUDES := $(wildcard inc/*.h)
 
-### Constants for Lora concentrator HAL library
-# List the library sub-modules that are used by the application
+include $(LGW_PATH)/library.cfg
+RELEASE_VERSION := $(shell cat ../VERSION)
 
-LGW_INC =
+### C / LD flags
+CFLAGS := -O2 -Wall -Wextra -std=c99 \
+          -Iinc -I. -I$(LGW_PATH)/inc -I$(LIB_PATH)/inc \
+          -g3 -fno-omit-frame-pointer -fstack-protector-strong
+VFLAG  := -DVERSION_STRING="\"$(RELEASE_VERSION)\""
+
+# Make your pthread wrapper pick this up (2 MiB)
+CFLAGS += -DTHREAD_STACK_SIZE=$$((2*1024*1024))
+
+LDFLAGS ?=
+LIBS    := -L$(LGW_PATH) -L$(LIB_PATH) -lloragw -ltinymt32 -lpthread -lm -lrt
+
+### HAL headers that may exist
+LGW_INC :=
 ifneq ($(wildcard $(LGW_PATH)/inc/config.h),)
-  # only for HAL version 1.3 and beyond
   LGW_INC += $(LGW_PATH)/inc/config.h
 endif
 LGW_INC += $(LGW_PATH)/inc/loragw_hal.h
 
-### Linking options
+### Sources
+PF_SRC   := src/jitqueue.c src/$(APP_NAME).c
+PF_OBJS  := $(patsubst src/%.c,$(OBJDIR)/%.o,$(PF_SRC))
 
-LIBS := -lloragw -ltinymt32 -lparson -lbase64 -lrt -lpthread -lm
+# Helpers from libtools/src
+PARSON_SRC := $(LIB_PATH)/src/parson.c
+BASE64_SRC := $(LIB_PATH)/src/base64.c
 
-### General build targets
+# sanity
+ifneq ($(wildcard $(PARSON_SRC)),)
+else
+  $(error parson.c not found at $(PARSON_SRC))
+endif
+ifneq ($(wildcard $(BASE64_SRC)),)
+else
+  $(error base64.c not found at $(BASE64_SRC))
+endif
 
+EXT_OBJS := $(OBJDIR)/parson.o $(OBJDIR)/base64.o
+OBJS := $(PF_OBJS) $(EXT_OBJS)
+
+### Targets
 all: $(APP_NAME)
 
 clean:
-	rm -f $(OBJDIR)/*.o
-	rm -f $(APP_NAME)
+	@rm -f $(OBJDIR)/*.o $(APP_NAME)
 
+# Optional install helpers
 ifneq ($(strip $(TARGET_IP)),)
  ifneq ($(strip $(TARGET_DIR)),)
   ifneq ($(strip $(TARGET_USR)),)
-install:
+install: $(APP_NAME)
 	@echo "---- Copying packet_forwarder files to $(TARGET_IP):$(TARGET_DIR)"
 	@ssh $(TARGET_USR)@$(TARGET_IP) "mkdir -p $(TARGET_DIR)"
-	@scp lora_pkt_fwd $(TARGET_USR)@$(TARGET_IP):$(TARGET_DIR)
+	@scp $(APP_NAME) $(TARGET_USR)@$(TARGET_IP):$(TARGET_DIR)
+
 install_conf:
 	@echo "---- Copying packet_forwarder conf files to $(TARGET_IP):$(TARGET_DIR)"
 	@ssh $(TARGET_USR)@$(TARGET_IP) "mkdir -p $(TARGET_DIR)"
@@ -75,20 +88,24 @@ else
 	@echo "ERROR: TARGET_IP is not configured in target.cfg"
 endif
 
-### Sub-modules compilation
-
+### Build rules
 $(OBJDIR):
-	mkdir -p $(OBJDIR)
+	@mkdir -p $(OBJDIR)
 
+# packet_forwarder sources
 $(OBJDIR)/%.o: src/%.c $(INCLUDES) | $(OBJDIR)
-	$(CC) -c $(CFLAGS) -I$(LGW_PATH)/inc $< -o $@
+	$(CC) -c $(CFLAGS) $(VFLAG) $< -o $@
 
-### Main program compilation and assembly
+# libtools helpers
+$(OBJDIR)/parson.o: $(PARSON_SRC) | $(OBJDIR)
+	$(CC) -c $(CFLAGS) $< -o $@
 
-$(OBJDIR)/$(APP_NAME).o: src/$(APP_NAME).c $(LGW_INC) $(INCLUDES) | $(OBJDIR)
-	$(CC) -c $(CFLAGS) $(VFLAG) -I$(LGW_PATH)/inc $< -o $@
+$(OBJDIR)/base64.o: $(BASE64_SRC) | $(OBJDIR)
+	$(CC) -c $(CFLAGS) $< -o $@
 
-$(APP_NAME): $(OBJDIR)/$(APP_NAME).o $(LGW_PATH)/libloragw.a $(OBJDIR)/jitqueue.o
-	$(CC) -L$(LGW_PATH) -L$(LIB_PATH) $< $(OBJDIR)/jitqueue.o -o $@ $(LIBS)
+### Link
+$(APP_NAME): $(OBJS) $(LGW_PATH)/libloragw.a
+	$(CC) $(OBJS) -o $@ $(LDFLAGS) $(LIBS)
 
 ### EOF
+
